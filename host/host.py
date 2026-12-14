@@ -321,10 +321,10 @@ def check_self_update(report, force: bool = False) -> str | None:
     if not rsa_verify(meta_raw, sig):
         raise RuntimeError("подпись update.json неверна — обновление отклонено")
     meta = json.loads(meta_raw.decode("utf-8"))
-    SELF_UPDATE_STAMP.write_text(str(time.time()))
     new_ver = str(meta["version"])
     if parse_version(new_ver) <= parse_version(VERSION):
         log("self-update: up to date", VERSION, "latest", new_ver)
+        SELF_UPDATE_STAMP.write_text(str(time.time()))
         return None
 
     url = str(meta["url"])
@@ -346,6 +346,8 @@ def check_self_update(report, force: bool = False) -> str | None:
         os.replace(old, HOST_EXE)  # откат
         raise
     log("self-update: installed", new_ver)
+    # Отметку пишем только после успеха: прерванная загрузка повторится при следующем запуске.
+    SELF_UPDATE_STAMP.write_text(str(time.time()))
     return new_ver
 
 
@@ -427,11 +429,14 @@ class Host:
 
         # Самообновление — после подготовки, чтобы не задерживать скачивания.
         try:
-            new_ver = check_self_update(lambda text: None)
+            # Пока качается новый host.exe, расширение не должно закрывать соединение.
+            new_ver = check_self_update(lambda text: self.send({"type": "self_update", "busy": True, "message": text}))
             if new_ver:
                 self.send({"type": "host_updated", "version": new_ver})
         except Exception as e:
             log("self-update failed:", e)
+        finally:
+            self.send({"type": "self_update", "busy": False})
 
     def run(self):
         import msvcrt

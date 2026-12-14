@@ -11,6 +11,7 @@ let idleTimer = null;
 // Обновления от хоста применяем, только когда ничего не качается.
 let pendingReload = false;   // файлы расширения обновлены -> chrome.runtime.reload()
 let pendingRestart = false;  // host.exe подменён -> переподключиться, чтобы запустился новый
+let hostUpdating = false;    // хост качает своё обновление — не закрывать соединение
 let state = { tasks: {}, host: { status: 'unknown' } };
 const ready = loadState();
 
@@ -59,6 +60,7 @@ function ensurePort() {
   port.onDisconnect.addListener(() => {
     const err = chrome.runtime.lastError?.message || '';
     port = null;
+    hostUpdating = false;
     clearTimeout(idleTimer);
     if (/not found|not registered|Specified native messaging host/i.test(err)) {
       setHost({ status: 'missing', message: err });
@@ -81,7 +83,7 @@ function ensurePort() {
 
 function scheduleIdleDisconnect() {
   clearTimeout(idleTimer);
-  if (activeTasks().length || state.host.status === 'preparing') return;
+  if (activeTasks().length || state.host.status === 'preparing' || hostUpdating) return;
   idleTimer = setTimeout(() => {
     if (port && !activeTasks().length) {
       port.disconnect();
@@ -157,6 +159,9 @@ function onHostMessage(msg) {
       break;
     case 'host_updated':
       pendingRestart = true;
+      break;
+    case 'self_update':
+      hostUpdating = !!msg.busy;
       break;
   }
   save();

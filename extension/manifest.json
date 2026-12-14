@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Fast Dowl — скачать видео",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Скачивание видео с YouTube, Instagram, TikTok и других сайтов через yt-dlp.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAihOBnAVaDRDcLEHNhRg5SxMF7oaaVmLRAeCABLnd2cQPINH1kfyL9MMBX6QUFXa6hwMf9FDIUcPGANRuBGhakSEkT+hDeB9mb7OPO6YTmNu7J2JOtO1P8A0Pg+Xb9VJnGlgDhTgZ4u7TetkvgOrIEAsPqFppNrM7R9uAj7acISMIl2uCK1Xa+/daFIZBiVLe2tZirLO0iW4sen0QqAJ9rCAyxvTUB80yj4ILF47zNeNBkc5Y84LJDOkNIcAs/qmvaj1SL6ER6Kf5xrLgYKZgR9URMM6WXkxWcyD13iIDKsE2/SMQD2jFAM6xqQt0hFj6ORk/634ZEnZATzIM0K379QIDAQAB",
   "permissions": ["nativeMessaging", "storage", "activeTab", "notifications", "cookies"],
