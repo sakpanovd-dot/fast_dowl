@@ -122,13 +122,13 @@ def log(*args):
         pass
 
 
-def downloads_dir() -> str:
-    """Папка «Загрузки» пользователя (с учётом переноса в другое место)."""
+def known_folder(guid: str) -> str | None:
+    """Путь к известной папке Windows (Загрузки, Рабочий стол) с учётом её переноса."""
     try:
         class GUID(ctypes.Structure):
             _fields_ = [("d1", wintypes.DWORD), ("d2", wintypes.WORD), ("d3", wintypes.WORD), ("d4", ctypes.c_ubyte * 8)]
 
-        u = uuid.UUID("374DE290-123F-4565-9164-39C4925E467B")
+        u = uuid.UUID(guid)
         g = GUID(u.fields[0], u.fields[1], u.fields[2], (ctypes.c_ubyte * 8)(*u.bytes[8:]))
         p = ctypes.c_wchar_p()
         if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(p)) == 0:
@@ -138,7 +138,16 @@ def downloads_dir() -> str:
                 return res
     except Exception:
         pass
-    return str(Path.home() / "Downloads")
+    return None
+
+
+def downloads_dir() -> str:
+    """Папка «Загрузки» пользователя."""
+    return known_folder("374DE290-123F-4565-9164-39C4925E467B") or str(Path.home() / "Downloads")
+
+
+def desktop_dir() -> str:
+    return known_folder("B4BFCC3A-DB2C-424C-B029-7FE99A87C641") or str(Path.home() / "Desktop")
 
 
 def http_download(url: str, dest: Path, on_progress=None):
@@ -709,28 +718,88 @@ def is_project_root(d: Path) -> bool:
     return (d / "host" / "host.py").exists() and (d / "extension" / "manifest.json").exists()
 
 
-def install():
+# Постоянная папка, куда установщик переносит себя из «Загрузок» / Telegram / рабочего стола.
+PERMANENT_DIR = Path.home() / "FastDowl"
+
+
+def is_transient_dir(d: Path) -> bool:
+    """Папки, которые люди чистят: Загрузки (туда же сохраняет Telegram), рабочий стол, Temp."""
+    d = d.resolve()
+    roots = [downloads_dir(), desktop_dir(), os.environ.get("TEMP", ""), os.environ.get("TMP", "")]
+    for r in roots:
+        if not r:
+            continue
+        try:
+            d.relative_to(Path(r).resolve())
+            return True
+        except ValueError:
+            pass
+    return "telegram desktop" in str(d).lower()
+
+
+def installed_version(d: Path) -> str:
+    try:
+        return json.loads((d / "extension" / "manifest.json").read_text(encoding="utf-8")).get("version", "")
+    except Exception:
+        return ""
+
+
+def relocate_and_install() -> int:
+    """Копирует себя в PERMANENT_DIR и запускает установку оттуда (в этом же окне)."""
+    PERMANENT_DIR.mkdir(parents=True, exist_ok=True)
+    target = PERMANENT_DIR / "host.exe"
+    cur = installed_version(PERMANENT_DIR)
+    if target.exists() and cur and parse_version(cur) > parse_version(VERSION):
+        print(f"В {PERMANENT_DIR} уже стоит более новая версия {cur} — использую её.\n")
+    else:
+        if target.exists():
+            # Запущенный exe нельзя перезаписать, но можно переименовать.
+            try:
+                os.replace(target, PERMANENT_DIR / f"host.old-{int(time.time())}.exe")
+            except OSError:
+                pass
+        shutil.copy2(HOST_EXE, target)
+    sys.stdout.flush()
+    return subprocess.call([str(target), "--from", str(HOST_EXE)])
+
+
+def find_chrome() -> str | None:
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe") as k:
+                p = winreg.QueryValue(k, None)
+                if p and os.path.exists(p):
+                    return p
+        except OSError:
+            pass
+    for base in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", ""),
+                 os.environ.get("LOCALAPPDATA", "")):
+        p = Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"
+        if base and p.exists():
+            return str(p)
+    return None
+
+
+def install(from_path: str | None = None):
     os.system("")  # включить ANSI в консоли
     print(f"=== Fast Dowl {VERSION}: установка ===\n")
-    print(f"Папка программы: {APP_DIR}\n")
 
-    low = str(APP_DIR).lower()
-    if any(p in low for p in ("\\downloads", "\\загрузки", "\\temp\\", "\\desktop", "\\рабочий стол")):
-        print("  ВНИМАНИЕ: host.exe лежит во временной папке (Загрузки / Рабочий стол / Temp).\n"
-              "  Chrome будет запускать его именно отсюда, а расширение загружаться из этой папки.\n"
-              "  Лучше переложить host.exe в постоянную папку, например C:\\FastDowl, и запустить снова.\n")
+    if getattr(sys, "frozen", False) and not from_path and not is_project_root(APP_DIR) \
+            and is_transient_dir(APP_DIR):
+        print(f"Файл запущен из временной папки ({APP_DIR}).")
+        print(f"Устанавливаю в постоянную папку {PERMANENT_DIR}…\n")
         try:
-            ans = input("  Продолжить установку здесь? [y/N]: ").strip().lstrip("\ufeff").strip().lower()
-        except EOFError:
-            ans = "y"
-        if ans not in ("y", "д", "yes", "да"):
-            return 1
+            return relocate_and_install()
+        except Exception as e:
+            print(f"  Не получилось ({e}). Ставлю прямо здесь.\n")
+
+    print(f"Папка программы: {APP_DIR}\n")
 
     # 1. расширение
     if is_project_root(APP_DIR):
         print(f"[1/3] Папка проекта: расширение берётся из исходников {EXT_DIR}")
     else:
-        print(f"[1/3] Распаковываю расширение в {EXT_DIR}")
+        print("[1/3] Распаковываю расширение")
         src = resource_path("extension")
         if not src.exists():
             print(f"  Не найдено встроенное расширение ({src})")
@@ -740,11 +809,14 @@ def install():
         shutil.copytree(src, EXT_DIR)
 
     # 2. регистрация
-    print("[2/3] Регистрирую хост для Chrome / Edge")
+    print("[2/3] Подключаю к Chrome")
     register()
 
     # 3. компоненты
-    print("[3/3] Скачиваю компоненты (yt-dlp, ffmpeg, deno) — около 260 МБ")
+    if missing_deps():
+        print("[3/3] Скачиваю компоненты (yt-dlp, ffmpeg, deno) — около 260 МБ, пару минут")
+    else:
+        print("[3/3] Компоненты уже скачаны")
     last_len = [0]
 
     def report(text):
@@ -754,39 +826,49 @@ def install():
 
     try:
         install_deps(report)
-        print("\r  Компоненты готовы." + " " * last_len[0])
+        if last_len[0]:
+            print("\r  Готово." + " " * last_len[0])
         UPDATE_STAMP.write_text(str(time.time()))
-        v = ytdlp_version()
-        if v:
-            print(f"  yt-dlp {v}")
     except Exception as e:
-        print(f"\n  Ошибка: {e}\n  Ничего страшного: host.exe докачает их при первом скачивании.")
+        print(f"\n  Ошибка: {e}\n  Ничего страшного: программа докачает их при первом скачивании видео.")
 
     try:
         subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $env:FD_P"],
                        env=dict(os.environ, FD_P=str(EXT_DIR)), creationflags=CREATE_NO_WINDOW, timeout=20)
-        copied = " (путь уже скопирован в буфер обмена)"
+        copied = True
     except Exception:
-        copied = ""
+        copied = False
+
+    from_note = ""
+    if from_path:
+        from_note = f"\nФайл {Path(from_path).name} в «{Path(from_path).parent.name}» больше не нужен — его можно удалить.\n"
 
     print(f"""
-=== Готово. Осталось подключить расширение в Chrome (один раз) ===
+==============================================================
+  Почти готово! Остался один шаг в Chrome (только один раз):
+==============================================================
 
-  1. Откройте в Chrome адрес:  chrome://extensions
-  2. Справа вверху включите «Режим разработчика».
-  3. Нажмите «Загрузить распакованное» и выберите папку{copied}:
-       {EXT_DIR}
-  4. Закрепите значок Fast Dowl на панели (значок пазла → булавка).
+  1. Сейчас откроется Chrome на странице расширений
+     (если нет — введите в адресной строке:  chrome://extensions ).
+  2. Справа вверху включите переключатель «Режим разработчика».
+  3. Нажмите «Загрузить распакованное».
+  4. {"В поле «Папка» вставьте путь (Ctrl+V) и нажмите «Выбор папки»." if copied else "Выберите папку:"}
+     Путь: {EXT_DIR}
+  5. Нажмите на значок пазла справа от адресной строки
+     и закрепите Fast Dowl булавкой.
 
-Не удаляйте и не перемещайте папку {APP_DIR}:
-Chrome запускает host.exe и загружает расширение отсюда.
-Если всё же переместили — запустите host.exe заново на новом месте
-и в Chrome удалите и снова загрузите расширение из новой папки.
-Обновление: замените host.exe новым, запустите его и нажмите «Обновить» у расширения.
+Готово: открывайте видео, жмите на значок, выбирайте качество → «Скачать».
+Программа и расширение обновляются сами.
+
+Не перемещайте и не удаляйте папку {APP_DIR}.
 Удаление:  "{HOST_EXE}" --uninstall
-""")
+{from_note}""")
+    chrome = find_chrome()
     try:
-        subprocess.Popen(["explorer", str(EXT_DIR)])
+        if chrome:
+            subprocess.Popen([chrome, "chrome://extensions/"], **NO_STDIO)
+        else:
+            subprocess.Popen(["explorer", str(EXT_DIR)], **NO_STDIO)
     except Exception:
         pass
     pause()
@@ -822,7 +904,8 @@ def main():
         return 0
     if "--uninstall" in args:
         return uninstall()
-    return install()
+    from_path = args[args.index("--from") + 1] if "--from" in args and len(args) > args.index("--from") + 1 else None
+    return install(from_path)
 
 
 if __name__ == "__main__":
