@@ -1,0 +1,8 @@
+.venv-build/
+build/
+dist/
+keys/
+host/icon.ico
+__pycache__/
+out/
+testenv/

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/32.png" alt="">
+    <h1>Fast Dowl</h1>
+  </header>
+
+  <section id="host-missing" class="notice hidden">
+    <b>host.exe не установлен.</b>
+    <p>Запустите <code>host.exe</code> двойным щелчком: он установит всё нужное. Затем откройте это окно снова.</p>
+  </section>
+
+  <section id="host-preparing" class="notice info hidden">
+    <span class="spinner"></span> <span id="host-preparing-text">Подготовка компонентов…</span>
+  </section>
+
+  <section id="host-error" class="notice hidden"></section>
+
+  <section id="video">
+    <div id="video-site" class="site muted"></div>
+    <div id="video-title" class="title">—</div>
+    <div id="not-page" class="muted hidden">Откройте страницу с видео: YouTube, Instagram, TikTok, VK, X и сотни других сайтов.</div>
+
+    <div id="form" class="hidden">
+      <div class="label muted">Качество</div>
+      <div class="presets" id="presets" role="radiogroup" aria-label="Качество">
+        <button type="button" role="radio" data-preset="best">Лучшее</button>
+        <button type="button" role="radio" data-preset="1080">1080p</button>
+        <button type="button" role="radio" data-preset="720">720p</button>
+        <button type="button" role="radio" data-preset="480">480p</button>
+        <button type="button" role="radio" data-preset="audio" title="Только звук, mp3">MP3</button>
+      </div>
+    </div>
+
+    <label class="dir">
+      <span>Папка:</span>
+      <input id="dir" type="text" spellcheck="false" placeholder="Загрузки">
+      <button id="pick-dir" title="Выбрать папку">…</button>
+    </label>
+
+    <button id="download" class="primary download hidden">Скачать</button>
+    <div id="download-hint" class="hint muted"></div>
+  </section>
+
+  <section id="tasks-section" class="hidden">
+    <div class="tasks-head">
+      <h2>Загрузки</h2>
+      <button id="clear" class="link">Очистить завершённые</button>
+    </div>
+    <ul id="tasks"></ul>
+  </section>
+
+  <footer id="footer" class="muted"></footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>
