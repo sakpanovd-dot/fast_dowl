@@ -167,7 +167,9 @@ function describe(t) {
       if (t.eta) parts.push(`осталось ${t.eta}`);
       return parts.join(' · ');
     }
-    case 'processing': return `${p} · обработка (ffmpeg)…`;
+    case 'processing':
+      if (t.stage === 'конвертация') return `${p} · конвертирую для WhatsApp… ${(t.percent || 0).toFixed(0)}%`;
+      return `${p} · обработка (ffmpeg)…`;
     case 'done': return `Готово: ${t.file || ''}`;
     case 'cancelled': return 'Отменено';
     case 'error': return `Ошибка: ${t.error || 'неизвестная'}`;

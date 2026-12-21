@@ -83,6 +83,7 @@ FFPROBE = BIN_DIR / "ffprobe.exe"
 DENO = BIN_DIR / "deno.exe"
 
 CREATE_NO_WINDOW = 0x08000000
+BELOW_NORMAL_PRIORITY = 0x00004000
 # Дочерние процессы не должны наследовать stdin/stdout хоста: это пайпы Chrome.
 # Иначе на Windows ребёнок блокируется, пока главный поток читает stdin.
 NO_STDIO = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -91,11 +92,16 @@ REG_PATHS = [
     r"Software\Microsoft\Edge\NativeMessagingHosts",
 ]
 
-# Пресеты форматов: предпочитаем H.264 + AAC, чтобы mp4 открывался везде.
+# Пресеты форматов: предпочитаем H.264 + AAC, чтобы mp4 открывался везде (WhatsApp, Telegram).
+# Instagram отдаёт готовый H.264 с неизвестными кодеком и высотой, а раздельные дорожки там в VP9,
+# поэтому «неизвестный» mp4 (=? и <=?) стоит раньше чужих кодеков. Что вышло, проверяет make_compatible().
 def _video_format(h: int | None) -> str:
     lim = f"[height<={h}]" if h else ""
+    lim_unknown = f"[height<=?{h}]" if h else ""
     return (
-        f"bv*{lim}[vcodec^=avc1]+ba[acodec^=mp4a]/"
+        f"bv*{lim}[vcodec~='^(avc1|h264)']+ba[acodec~='^(mp4a|aac)']/"
+        f"b{lim}[ext=mp4][vcodec~='^(avc1|h264)']/"
+        f"b{lim_unknown}[ext=mp4][vcodec~=?'^(avc1|h264)']/"
         f"bv*{lim}[ext=mp4]+ba[ext=m4a]/"
         f"b{lim}[ext=mp4]/"
         f"bv*{lim}+ba/b{lim}"
@@ -622,6 +628,9 @@ class Host:
         t_out.join(5)
         t_err.join(5)
 
+        if code == 0 and st["file"] and preset != "audio":
+            st["file"] = self.make_compatible(tid, st["file"])
+
         with self.tasks_lock:
             self.tasks.pop(tid, None)
             was_cancelled = tid in self.cancelled
@@ -636,6 +645,57 @@ class Host:
         else:
             msg_text = st["errors"][-1] if st["errors"] else f"yt-dlp завершился с кодом {code}"
             self.send({"type": "error", "id": tid, "message": msg_text})
+
+    def make_compatible(self, tid: str, src: str) -> str:
+        """Если видео не H.264/AAC в mp4, перекодирует его. При неудаче оставляет исходный файл."""
+        tmp = None
+        try:
+            args, duration = conversion_args(src)
+            if not args:
+                return src
+            stem = os.path.splitext(src)[0]
+            tmp, dst = stem + ".temp.mp4", stem + ".mp4"
+            log("convert:", tid, src, args)
+            with self.tasks_lock:
+                if tid in self.cancelled:
+                    return src
+                # Пониженный приоритет, чтобы компьютер не тормозил.
+                p = subprocess.Popen(
+                    [str(FFMPEG), "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", src,
+                     "-map", "0:V:0", "-map", "0:a:0?", *args, "-movflags", "+faststart", tmp],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    creationflags=CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY)
+                self.tasks[tid] = p
+            self.send({"type": "progress", "id": tid, "status": "processing", "percent": 0, "stage": "конвертация"})
+            tail, last = [], 0.0
+            for raw in iter(p.stdout.readline, b""):
+                key, _, val = raw.decode("utf-8", "replace").strip().partition("=")
+                if key == "out_time_us" and val.isdigit() and duration and time.time() - last > 0.5:
+                    last = time.time()
+                    pct = min(99.9, round(int(val) / 1e4 / duration, 1))
+                    self.send({"type": "progress", "id": tid, "status": "processing", "percent": pct, "stage": "конвертация"})
+                elif not val:
+                    tail = (tail + [key])[-5:]
+            code = p.wait()
+            log("convert exit:", tid, code, tail)
+            with self.tasks_lock:
+                if code or tid in self.cancelled:
+                    return src
+            if dst != src and os.path.exists(dst):
+                dst = stem + " (H.264).mp4"
+            os.replace(tmp, dst)
+            if dst != src:
+                os.remove(src)
+            return dst
+        except Exception:
+            log("convert failed:", traceback.format_exc())
+            return src
+        finally:
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
     def on_progress(self, tid: str, line: str, st: dict):
         parts = line.split("|")
@@ -662,6 +722,33 @@ class Host:
         clean = lambda s: "" if s.strip() in ("NA", "Unknown", "None") else s.strip()
         self.send({"type": "progress", "id": tid, "status": "downloading", "percent": pct,
                    "stage": stage, "speed": clean(speed), "eta": clean(eta)})
+
+
+def conversion_args(path: str) -> tuple[list[str], float]:
+    """Параметры ffmpeg для H.264/AAC mp4 и длительность. Пустой список — файл уже подходит."""
+    r = subprocess.run([str(FFPROBE), "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
+                       capture_output=True, stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW, timeout=60)
+    info = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
+    streams = info.get("streams", [])
+    video = next((s for s in streams if s.get("codec_type") == "video"
+                  and not s.get("disposition", {}).get("attached_pic")), None)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if not video:
+        return [], 0.0
+    v_ok = video.get("codec_name") == "h264" and video.get("pix_fmt") in ("yuv420p", "yuvj420p")
+    a_ok = audio is None or audio.get("codec_name") == "aac"
+    if v_ok and a_ok and path.lower().endswith(".mp4"):
+        return [], 0.0
+    v_args = ["-c:v", "copy"] if v_ok else [
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+        # Не больше 1080p: 4K в H.264 телефоны и мессенджеры часто не берут.
+        "-vf", "scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"]
+    a_args = ["-c:a", "copy"] if a_ok else ["-c:a", "aac", "-b:a", "160k", "-ac", "2"]
+    try:
+        duration = float(info.get("format", {}).get("duration") or 0)
+    except ValueError:
+        duration = 0.0
+    return v_args + a_args, duration
 
 
 def kill_tree(pid: int):
